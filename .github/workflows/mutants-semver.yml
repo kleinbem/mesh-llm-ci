@@ -38,7 +38,7 @@ on:
         default: minor
         required: true
       fail_on_missed:
-        description: Fail the mutants job if any mutant survives (baseline and build errors always fail)
+        description: Fail the mutants job if any mutant survives or times out (baseline and build errors always fail)
         type: boolean
         default: false
         required: true
@@ -57,6 +57,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
   # Mesh-LLM: skippy-ffi builds a static CPU llama.cpp itself. Ignored elsewhere.
   LLAMA_STAGE_BACKEND: cpu
 
@@ -86,7 +87,7 @@ jobs:
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::base must be a full SHA"; exit 1; }
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head must be a full SHA"; exit 1; }
           [[ "$PACKAGES" =~ ^[A-Za-z0-9_\ -]*$ ]] || { echo "::error::invalid packages"; exit 1; }
-          [[ "$FEATURES" =~ ^[A-Za-z0-9_/,:-]*$ ]] || { echo "::error::invalid features"; exit 1; }
+          [[ "$FEATURES" =~ ^[A-Za-z0-9_./,+:-]*$ ]] || { echo "::error::invalid features"; exit 1; }
           [[ "$TOOLCHAIN" =~ ^(repo|stable|beta|nightly|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || { echo "::error::invalid toolchain"; exit 1; }
 
       - name: Free disk space
@@ -113,7 +114,17 @@ jobs:
           set -euo pipefail
           t=$TOOLCHAIN
           if [ "$t" = repo ]; then
-            t=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml 2>/dev/null | head -1)
+            t=$(python3 - <<'PY'
+          import pathlib, sys, tomllib
+          p = pathlib.Path("rust-toolchain.toml")
+          if not p.is_file():
+              sys.exit(0)
+          data = tomllib.loads(p.read_text(encoding="utf-8"))
+          channel = (data.get("toolchain") or {}).get("channel")
+          if isinstance(channel, str):
+              print(channel.strip())
+          PY
+            )
             [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
@@ -200,8 +211,8 @@ jobs:
 
           if [ "$rc" -eq 0 ]; then
             exit 0
-          elif [ "$rc" -eq 2 ] && [ "$FAIL_ON_MISSED" != "true" ]; then
-            echo "::notice::cargo-mutants reported missed mutants (fail_on_missed=false)"
+          elif { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ "$FAIL_ON_MISSED" != "true" ]; then
+            echo "::notice::cargo-mutants reported surviving or timed-out mutants (exit $rc, fail_on_missed=false)"
             exit 0
           else
             exit "$rc"
@@ -242,7 +253,7 @@ jobs:
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::base must be a full SHA"; exit 1; }
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head must be a full SHA"; exit 1; }
           [[ "$PACKAGES" =~ ^[A-Za-z0-9_\ -]*$ ]] || { echo "::error::invalid packages"; exit 1; }
-          [[ "$FEATURES" =~ ^[A-Za-z0-9_/,:-]*$ ]] || { echo "::error::invalid features"; exit 1; }
+          [[ "$FEATURES" =~ ^[A-Za-z0-9_./,+:-]*$ ]] || { echo "::error::invalid features"; exit 1; }
           [[ "$RELEASE_TYPE" =~ ^(minor|patch|major)$ ]] || { echo "::error::invalid release_type"; exit 1; }
           [[ "$TOOLCHAIN" =~ ^(repo|stable|beta|nightly|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || { echo "::error::invalid toolchain"; exit 1; }
 
@@ -270,7 +281,17 @@ jobs:
           set -euo pipefail
           t=$TOOLCHAIN
           if [ "$t" = repo ]; then
-            t=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml 2>/dev/null | head -1)
+            t=$(python3 - <<'PY'
+          import pathlib, sys, tomllib
+          p = pathlib.Path("rust-toolchain.toml")
+          if not p.is_file():
+              sys.exit(0)
+          data = tomllib.loads(p.read_text(encoding="utf-8"))
+          channel = (data.get("toolchain") or {}).get("channel")
+          if isinstance(channel, str):
+              print(channel.strip())
+          PY
+            )
             [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
@@ -301,66 +322,95 @@ jobs:
           trap 'git worktree remove --force "$base_dir" 2>/dev/null || true' EXIT
           git worktree add --quiet --detach "$base_dir" "$BASE"
 
-          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/head-meta.json"
-          cargo metadata --locked --no-deps --format-version 1 \
+          cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/head-meta.json"
+          cargo metadata --no-deps --format-version 1 \
             --manifest-path "$base_dir/Cargo.toml" > "$RUNNER_TEMP/base-meta.json"
 
-          mapfile -t eligible < <(
-            python3 - "$RUNNER_TEMP/base-meta.json" "$RUNNER_TEMP/head-meta.json" "$PACKAGES" <<'PY'
+          python3 - "$RUNNER_TEMP/base-meta.json" "$RUNNER_TEMP/head-meta.json" "$PACKAGES" \
+            > "$RUNNER_TEMP/eligible.txt" <<'PY'
           import json, sys
 
-          LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+          # cargo-semver-checks 0.51.0 skips proc-macro crates and errors if only those are selected.
+          LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib"}
 
-          def lib_packages(path):
+          def classify_packages(path):
               meta = json.load(open(path, encoding="utf-8"))
-              out = set()
+              libs, proc_macros = set(), set()
               for p in meta["packages"]:
-                  if any(k in LIB_KINDS for t in p.get("targets", []) for k in t.get("kind", [])):
-                      out.add(p["name"])
-              return out
+                  kinds = {k for t in p.get("targets", []) for k in t.get("kind", [])}
+                  if kinds & LIB_KINDS:
+                      libs.add(p["name"])
+                  elif "proc-macro" in kinds:
+                      proc_macros.add(p["name"])
+              return libs, proc_macros
 
-          base_libs = lib_packages(sys.argv[1])
-          head_libs = lib_packages(sys.argv[2])
+          base_libs, _ = classify_packages(sys.argv[1])
+          head_libs, head_proc_macros = classify_packages(sys.argv[2])
           requested = sys.argv[3].split()
           candidates = requested if requested else sorted(head_libs)
           for name in candidates:
-              if name not in head_libs:
-                  print(f"::notice::{name}: no library target at head, skipped", file=sys.stderr)
+              if name in head_proc_macros:
+                  print(f"::notice::{name}: proc-macro target unsupported by cargo-semver-checks 0.51.0, skipped", file=sys.stderr)
+              elif name not in head_libs:
+                  print(f"::notice::{name}: no supported library target at head, skipped", file=sys.stderr)
               elif name not in base_libs:
-                  print(f"::notice::{name}: not a library target at base, skipped", file=sys.stderr)
+                  print(f"::notice::{name}: no supported library target at base, skipped", file=sys.stderr)
               else:
                   print(name)
           PY
-          )
+
+          mapfile -t eligible < "$RUNNER_TEMP/eligible.txt"
 
           if [ "${#eligible[@]}" -eq 0 ]; then
             {
               echo "### Cargo semver-checks"
               echo ""
-              echo "No eligible library crates existed in both base and head; skipped."
+              echo "No supported library crates existed in both base and head (binary-only, proc-macro, or newly added); skipped."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          args=(check-release --baseline-root "$base_dir" --release-type "$RELEASE_TYPE")
-          for p in "${eligible[@]}"; do
-            args+=(-p "$p")
-          done
-          if [ -n "$FEATURES" ]; then
-            args+=(--features "$FEATURES")
-          fi
-
-          rc=0
-          cargo semver-checks "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/semver.log" || rc=${PIPESTATUS[0]}
-
           {
             echo "### Cargo semver-checks (\`--release-type $RELEASE_TYPE\`)"
             echo ""
-            echo "Packages: \`${eligible[*]}\` (exit \`$rc\`)"
-            echo ""
-            echo '```text'
-            tail -n 80 "$RUNNER_TEMP/semver.log"
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          exit "$rc"
+          overall_rc=0
+          for p in "${eligible[@]}"; do
+            crate_features=()
+            if [ -n "$FEATURES" ]; then
+              IFS=, read -ra raw_features <<< "$FEATURES"
+              for f in "${raw_features[@]}"; do
+                [ -n "$f" ] || continue
+                if [[ "$f" == */* ]]; then
+                  if [ "${f%%/*}" = "$p" ]; then
+                    crate_features+=("${f#*/}")
+                  fi
+                else
+                  crate_features+=("$f")
+                fi
+              done
+            fi
+
+            args=(check-release --baseline-root "$base_dir" --release-type "$RELEASE_TYPE" -p "$p")
+            if [ "${#crate_features[@]}" -gt 0 ]; then
+              args+=(--features "$(IFS=,; echo "${crate_features[*]}")")
+            fi
+
+            log="$RUNNER_TEMP/semver-${p}.log"
+            rc=0
+            cargo semver-checks "${args[@]}" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              overall_rc=$rc
+            fi
+
+            {
+              echo "#### \`$p\` (exit \`$rc\`)"
+              echo ""
+              echo '```text'
+              tail -n 60 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          exit "$overall_rc"

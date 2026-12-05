@@ -80,10 +80,10 @@ gh workflow run mutants-semver.yml -R kleinbem/mesh-llm-ci \
 | `packages` | workspace | Space-separated packages (prefer changed crates on large repos) |
 | `features` | (empty) | Comma-separated Cargo features |
 | `release_type` | `minor` | `minor`, `patch`, or `major` for `cargo-semver-checks` |
-| `fail_on_missed` | `false` | Whether surviving mutants fail the job (baseline/build errors always fail) |
+| `fail_on_missed` | `false` | Whether surviving or timed-out mutants fail the job (baseline/build errors always fail) |
 | `toolchain` | `repo` | `rust-toolchain.toml`'s channel, or an explicit version (e.g. `1.100.1`) |
 
-The `mutants` job writes a caught/missed/timeout summary to the step summary and uploads `mutants.out` as an artifact. The `semver` job checks every selected crate that has a library target in both `base` and `head`, skipping binary-only or newly added crates.
+The `mutants` job writes a caught/missed/timeout summary to the step summary and uploads `mutants.out` as an artifact. The `semver` job checks each selected crate that has a non-proc-macro library target in both `base` and `head`, skipping binary-only, proc-macro, or newly added crates.
 
 ## Jobs
 
