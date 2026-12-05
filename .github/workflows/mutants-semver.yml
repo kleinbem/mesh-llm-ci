@@ -1,0 +1,416 @@
+name: Mutants & Semver
+
+# Diff-scoped mutation testing (cargo-mutants --in-diff) and public API
+# semver checking (cargo-semver-checks) for any Rust repository.
+#   gh workflow run mutants-semver.yml -R kleinbem/mesh-llm-ci \
+#     -f repo=kleinbem/mesh-llm -f base=<sha> -f head=<sha> \
+#     -f packages='mesh-llm-moa-plugin mesh-mixture-of-agents'
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Repository to check out (owner/name); it must contain both commits
+        default: kleinbem/mesh-llm
+        required: true
+      base:
+        description: Base commit (full SHA from git or the API), usually the merge base with main
+        required: true
+      head:
+        description: Head commit (full SHA)
+        required: true
+      mode:
+        description: Which checks to run
+        type: choice
+        options: [both, mutants, semver]
+        default: both
+        required: true
+      packages:
+        description: Space-separated packages; empty selects the workspace (prefer changed crates on large repos)
+        default: ""
+      features:
+        description: Comma-separated features to pass to cargo
+        default: ""
+      release_type:
+        description: Semver release type for cargo-semver-checks
+        type: choice
+        options: [minor, patch, major]
+        default: minor
+        required: true
+      fail_on_missed:
+        description: Fail the mutants job if any mutant survives or times out (baseline and build errors always fail)
+        type: boolean
+        default: false
+        required: true
+      toolchain:
+        description: Rust toolchain; "repo" reads rust-toolchain.toml, else e.g. 1.100.1 or stable
+        default: repo
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: >-
+    mutants-semver|${{ inputs.repo }}|${{ inputs.base }}|${{ inputs.head }}|${{ inputs.mode }}|${{ inputs.packages }}|${{ inputs.features }}|${{ inputs.release_type }}|${{ inputs.fail_on_missed }}|${{ inputs.toolchain }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+  # Mesh-LLM: skippy-ffi builds a static CPU llama.cpp itself. Ignored elsewhere.
+  LLAMA_STAGE_BACKEND: cpu
+
+jobs:
+  mutants:
+    name: Cargo mutants (in-diff)
+    if: ${{ inputs.mode == 'both' || inputs.mode == 'mutants' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate inputs
+        env:
+          REPO: ${{ inputs.repo }}
+          BASE: ${{ inputs.base }}
+          HEAD_SHA: ${{ inputs.head }}
+          PACKAGES: ${{ inputs.packages }}
+          FEATURES: ${{ inputs.features }}
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid repo"; exit 1; }
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::base must be a full SHA"; exit 1; }
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head must be a full SHA"; exit 1; }
+          [[ "$PACKAGES" =~ ^[A-Za-z0-9_\ -]*$ ]] || { echo "::error::invalid packages"; exit 1; }
+          [[ "$FEATURES" =~ ^[A-Za-z0-9_./,+:-]*$ ]] || { echo "::error::invalid features"; exit 1; }
+          [[ "$TOOLCHAIN" =~ ^(repo|stable|beta|nightly|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || { echo "::error::invalid toolchain"; exit 1; }
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq protobuf-compiler libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config >/dev/null
+
+      - name: Pick the toolchain
+        id: toolchain
+        env:
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          t=$TOOLCHAIN
+          if [ "$t" = repo ]; then
+            t=$(python3 - <<'PY'
+          import pathlib, sys, tomllib
+          p = pathlib.Path("rust-toolchain.toml")
+          if not p.is_file():
+              sys.exit(0)
+          data = tomllib.loads(p.read_text(encoding="utf-8"))
+          channel = (data.get("toolchain") or {}).get("channel")
+          if isinstance(channel, str):
+              print(channel.strip())
+          PY
+            )
+            [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
+          fi
+          echo "toolchain=$t" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.toolchain }}
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Run cargo mutants on diff
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD_SHA: ${{ inputs.head }}
+          PACKAGES: ${{ inputs.packages }}
+          FEATURES: ${{ inputs.features }}
+          FAIL_ON_MISSED: ${{ inputs.fail_on_missed }}
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.toolchain }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" "$HEAD_SHA" || { echo "::error::base is not an ancestor of head"; exit 1; }
+          git diff "$BASE" "$HEAD_SHA" > "$RUNNER_TEMP/diff.patch"
+          mkdir -p "$RUNNER_TEMP/mutants-out"
+
+          args=(--in-diff "$RUNNER_TEMP/diff.patch" --no-shuffle -j 2 -o "$RUNNER_TEMP/mutants-out")
+          if [ -n "$PACKAGES" ]; then
+            for p in $PACKAGES; do
+              args+=(-p "$p")
+            done
+          fi
+          if [ -n "$FEATURES" ]; then
+            args+=(--features "$FEATURES")
+          fi
+
+          rc=0
+          cargo mutants "${args[@]}" || rc=$?
+
+          python3 - "$RUNNER_TEMP/mutants-out/mutants.out/outcomes.json" "$rc" <<'PY'
+          import collections, json, os, sys
+
+          outcomes_path, rc = sys.argv[1], int(sys.argv[2])
+          lines = ["### Cargo mutants (`--in-diff`)", ""]
+          if not os.path.exists(outcomes_path):
+              lines.append(f"No `outcomes.json` written (exit code `{rc}`).")
+          else:
+              data = json.load(open(outcomes_path, encoding="utf-8"))
+              counts = collections.Counter()
+              missed, timed_out = [], []
+              for item in data.get("outcomes", []):
+                  scenario = item.get("scenario")
+                  if not isinstance(scenario, dict) or "Mutant" not in scenario:
+                      continue
+                  summary = item.get("summary", "Unknown")
+                  counts[summary] += 1
+                  m = scenario["Mutant"]
+                  loc = f"{m['file']}:{m['span']['start']['line']}:{m['span']['start']['column']}"
+                  fn_name = (m.get("function") or {}).get("function_name", "")
+                  desc = f"`{loc}` ({fn_name}): {m.get('name', '')}"
+                  if summary == "MissedMutant":
+                      missed.append(desc)
+                  elif summary == "Timeout":
+                      timed_out.append(desc)
+              total = sum(counts.values())
+              lines.append(
+                  f"Tested **{total}** mutants (exit `{rc}`): "
+                  f"caught **{counts['CaughtMutant']}**, "
+                  f"missed **{counts['MissedMutant']}**, "
+                  f"timeout **{counts['Timeout']}**, "
+                  f"unviable **{counts['Unviable']}**."
+              )
+              if missed:
+                  lines += ["", "**Missed mutants**"] + [f"- {d}" for d in missed]
+              if timed_out:
+                  lines += ["", "**Timed out**"] + [f"- {d}" for d in timed_out]
+          text = "\n".join(lines)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(text + "\n")
+          PY
+
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          elif { [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; } && [ "$FAIL_ON_MISSED" != "true" ]; then
+            echo "::notice::cargo-mutants reported surviving or timed-out mutants (exit $rc, fail_on_missed=false)"
+            exit 0
+          else
+            exit "$rc"
+          fi
+
+      - name: Upload mutants.out
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out
+          path: ${{ runner.temp }}/mutants-out/mutants.out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  semver:
+    name: Cargo semver-checks
+    if: ${{ inputs.mode == 'both' || inputs.mode == 'semver' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate inputs
+        env:
+          REPO: ${{ inputs.repo }}
+          BASE: ${{ inputs.base }}
+          HEAD_SHA: ${{ inputs.head }}
+          PACKAGES: ${{ inputs.packages }}
+          FEATURES: ${{ inputs.features }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid repo"; exit 1; }
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::base must be a full SHA"; exit 1; }
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head must be a full SHA"; exit 1; }
+          [[ "$PACKAGES" =~ ^[A-Za-z0-9_\ -]*$ ]] || { echo "::error::invalid packages"; exit 1; }
+          [[ "$FEATURES" =~ ^[A-Za-z0-9_./,+:-]*$ ]] || { echo "::error::invalid features"; exit 1; }
+          [[ "$RELEASE_TYPE" =~ ^(minor|patch|major)$ ]] || { echo "::error::invalid release_type"; exit 1; }
+          [[ "$TOOLCHAIN" =~ ^(repo|stable|beta|nightly|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || { echo "::error::invalid toolchain"; exit 1; }
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq protobuf-compiler libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config >/dev/null
+
+      - name: Pick the toolchain
+        id: toolchain
+        env:
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          set -euo pipefail
+          t=$TOOLCHAIN
+          if [ "$t" = repo ]; then
+            t=$(python3 - <<'PY'
+          import pathlib, sys, tomllib
+          p = pathlib.Path("rust-toolchain.toml")
+          if not p.is_file():
+              sys.exit(0)
+          data = tomllib.loads(p.read_text(encoding="utf-8"))
+          channel = (data.get("toolchain") or {}).get("channel")
+          if isinstance(channel, str):
+              print(channel.strip())
+          PY
+            )
+            [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
+          fi
+          echo "toolchain=$t" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.toolchain }}
+
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-semver-checks@0.51.0
+
+      - name: Run cargo semver-checks against base
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD_SHA: ${{ inputs.head }}
+          PACKAGES: ${{ inputs.packages }}
+          FEATURES: ${{ inputs.features }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.toolchain }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" "$HEAD_SHA" || { echo "::error::base is not an ancestor of head"; exit 1; }
+
+          base_dir="$RUNNER_TEMP/base-tree"
+          trap 'git worktree remove --force "$base_dir" 2>/dev/null || true' EXIT
+          git worktree add --quiet --detach "$base_dir" "$BASE"
+
+          cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/head-meta.json"
+          cargo metadata --no-deps --format-version 1 \
+            --manifest-path "$base_dir/Cargo.toml" > "$RUNNER_TEMP/base-meta.json"
+
+          python3 - "$RUNNER_TEMP/base-meta.json" "$RUNNER_TEMP/head-meta.json" "$PACKAGES" \
+            > "$RUNNER_TEMP/eligible.txt" <<'PY'
+          import json, sys
+
+          # cargo-semver-checks 0.51.0 skips proc-macro crates and errors if only those are selected.
+          LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib"}
+
+          def classify_packages(path):
+              meta = json.load(open(path, encoding="utf-8"))
+              libs, proc_macros = set(), set()
+              for p in meta["packages"]:
+                  kinds = {k for t in p.get("targets", []) for k in t.get("kind", [])}
+                  if kinds & LIB_KINDS:
+                      libs.add(p["name"])
+                  elif "proc-macro" in kinds:
+                      proc_macros.add(p["name"])
+              return libs, proc_macros
+
+          base_libs, _ = classify_packages(sys.argv[1])
+          head_libs, head_proc_macros = classify_packages(sys.argv[2])
+          requested = sys.argv[3].split()
+          candidates = requested if requested else sorted(head_libs)
+          for name in candidates:
+              if name in head_proc_macros:
+                  print(f"::notice::{name}: proc-macro target unsupported by cargo-semver-checks 0.51.0, skipped", file=sys.stderr)
+              elif name not in head_libs:
+                  print(f"::notice::{name}: no supported library target at head, skipped", file=sys.stderr)
+              elif name not in base_libs:
+                  print(f"::notice::{name}: no supported library target at base, skipped", file=sys.stderr)
+              else:
+                  print(name)
+          PY
+
+          mapfile -t eligible < "$RUNNER_TEMP/eligible.txt"
+
+          if [ "${#eligible[@]}" -eq 0 ]; then
+            {
+              echo "### Cargo semver-checks"
+              echo ""
+              echo "No supported library crates existed in both base and head (binary-only, proc-macro, or newly added); skipped."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          {
+            echo "### Cargo semver-checks (\`--release-type $RELEASE_TYPE\`)"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          overall_rc=0
+          for p in "${eligible[@]}"; do
+            crate_features=()
+            if [ -n "$FEATURES" ]; then
+              IFS=, read -ra raw_features <<< "$FEATURES"
+              for f in "${raw_features[@]}"; do
+                [ -n "$f" ] || continue
+                if [[ "$f" == */* ]]; then
+                  if [ "${f%%/*}" = "$p" ]; then
+                    crate_features+=("${f#*/}")
+                  fi
+                else
+                  crate_features+=("$f")
+                fi
+              done
+            fi
+
+            args=(check-release --baseline-root "$base_dir" --release-type "$RELEASE_TYPE" -p "$p")
+            if [ "${#crate_features[@]}" -gt 0 ]; then
+              args+=(--features "$(IFS=,; echo "${crate_features[*]}")")
+            fi
+
+            log="$RUNNER_TEMP/semver-${p}.log"
+            rc=0
+            cargo semver-checks "${args[@]}" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              overall_rc=$rc
+            fi
+
+            {
+              echo "#### \`$p\` (exit \`$rc\`)"
+              echo ""
+              echo '```text'
+              tail -n 60 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          exit "$overall_rc"

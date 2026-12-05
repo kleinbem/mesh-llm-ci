@@ -61,6 +61,30 @@ gh workflow run clippy-diff.yml -R kleinbem/mesh-llm-ci -f repo=kleinbem/buzz-ap
 
 The job summary lists the new findings, the ones the head fixes, and the head's other findings in files the change touches. Check those by hand: a finding removed and an identical one added in the same file cancel out. A collapsed list of all head findings covers changes (features, macros, shared types) that move findings in untouched files.
 
+## Mutants & Semver
+
+`mutants-semver.yml` runs diff-scoped mutation testing (`cargo mutants --in-diff`) and public API semver checking (`cargo semver-checks check-release --baseline-root`) for any Rust repository:
+
+```sh
+gh workflow run mutants-semver.yml -R kleinbem/mesh-llm-ci \
+  -f repo=kleinbem/mesh-llm -f base="$(git merge-base origin/main HEAD)" \
+  -f head="$(git rev-parse HEAD)" \
+  -f packages='mesh-llm-moa-plugin mesh-mixture-of-agents'
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `repo` | `kleinbem/mesh-llm` | Repository containing both commits |
+| `base`, `head` | (required) | Full SHAs; `base` an ancestor of `head` |
+| `mode` | `both` | `both`, `mutants`, or `semver` |
+| `packages` | workspace | Space-separated packages (prefer changed crates on large repos) |
+| `features` | (empty) | Comma-separated Cargo features |
+| `release_type` | `minor` | `minor`, `patch`, or `major` for `cargo-semver-checks` |
+| `fail_on_missed` | `false` | Whether surviving or timed-out mutants fail the job (baseline/build errors always fail) |
+| `toolchain` | `repo` | `rust-toolchain.toml`'s channel, or an explicit version (e.g. `1.100.1`) |
+
+The `mutants` job writes a caught/missed/timeout summary to the step summary and uploads `mutants.out` as an artifact. The `semver` job checks each selected crate that has a non-proc-macro library target in both `base` and `head`, skipping binary-only, proc-macro, or newly added crates.
+
 ## Jobs
 
 | Job | Like upstream's | What it runs |
