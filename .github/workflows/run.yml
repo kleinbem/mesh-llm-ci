@@ -77,12 +77,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ inputs.toolchain }}
-      - name: Configure macOS linker
-        if: ${{ inputs.platform == 'macos' && hashFiles('.github/actions/setup-macos-lld/action.yml', '.github/actions/setup-macos-lld/action.yaml') != '' }}
-        uses: ./.github/actions/setup-macos-lld
       - name: Install macOS build dependencies
         if: ${{ inputs.platform == 'macos' }}
-        run: brew install cmake ninja
+        # lld: Mesh-LLM's .cargo/config.toml links through ld64.lld on macOS.
+        run: brew install cmake ninja lld
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         if: ${{ inputs.platform == 'windows' }}
         with:
