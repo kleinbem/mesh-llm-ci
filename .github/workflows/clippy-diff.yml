@@ -86,12 +86,10 @@ jobs:
       # The repository's own platform setup, where it has one (Mesh-LLM).
       - uses: ./.github/actions/setup-windows-short-paths
         if: ${{ inputs.platform == 'windows' && hashFiles('.github/actions/setup-windows-short-paths/action.yml') != '' }}
-      - name: Configure macOS linker
-        if: ${{ inputs.platform == 'macos' && hashFiles('.github/actions/setup-macos-lld/action.yml') != '' }}
-        uses: ./.github/actions/setup-macos-lld
       - name: Install macOS build dependencies
         if: ${{ inputs.platform == 'macos' }}
-        run: brew install cmake ninja
+        # lld: Mesh-LLM's .cargo/config.toml links through ld64.lld on macOS.
+        run: brew install cmake ninja lld
       - name: Install Linux build dependencies
         if: ${{ inputs.platform == 'linux' }}
         # Tauri (buzz-app) and protoc (buzz, Mesh-LLM); harmless where unused.
