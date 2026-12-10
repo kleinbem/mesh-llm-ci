@@ -34,7 +34,7 @@ on:
         description: Comma-separated features (pkg/feature), as the platform row uses them
         default: ""
       toolchain:
-        description: Rust toolchain; "repo" reads rust-toolchain.toml, else e.g. 1.98.1 (upstream's runner)
+        description: Rust toolchain; "repo" reads rust-toolchain.toml (stable without one), or e.g. 1.100.1
         default: repo
         required: true
 
@@ -105,11 +105,13 @@ jobs:
           set -euo pipefail
           t=$TOOLCHAIN
           if [ "$t" = repo ]; then
-            t=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml 2>/dev/null | head -1)
-            [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
+            t=
+            [ ! -f rust-toolchain.toml ] || t=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml | head -1)
+            # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+            t=${t:-stable}
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.toolchain }}
           components: clippy
