@@ -108,14 +108,20 @@ jobs:
             py=python3; command -v python3 >/dev/null || py=python
             t=$("$py" - <<'PY'
           import pathlib, sys, tomllib
-          p = pathlib.Path("rust-toolchain.toml")
-          if not p.is_file():
-              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+          # With both files, rustup reads the legacy rust-toolchain.
+          files = [p for p in map(pathlib.Path, ("rust-toolchain", "rust-toolchain.toml")) if p.is_file()]
+          if not files:
+              # No toolchain file (Mesh-LLM): current stable, as upstream installs.
               print("stable")
               sys.exit(0)
-          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          text = files[0].read_text(encoding="utf-8")
+          try:
+              channel = (tomllib.loads(text).get("toolchain") or {}).get("channel")
+          except tomllib.TOMLDecodeError:
+              # Legacy rust-toolchain: the bare channel name.
+              channel = text.strip() if len(text.split()) == 1 else None
           if not isinstance(channel, str) or not channel.strip():
-              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+              sys.exit(f"::error::{files[0]} has no [toolchain] channel; pass a toolchain")
           print(channel.strip())
           PY
             )
