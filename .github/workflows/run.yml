@@ -99,6 +99,10 @@ jobs:
       # After the checked-out repository's own setup actions: sccache-action
       # exports the cache token to every later step.
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # As check.yml: sccache 0.17+ breaks Windows builds on Rust 1.100 (os error 206,
+        # mozilla/sccache#2787). Drop the pin with the first release that has mozilla/sccache#3026.
+        with:
+          version: v0.16.0
 
       - name: Script
         env:

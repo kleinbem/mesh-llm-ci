@@ -105,10 +105,20 @@ jobs:
           set -euo pipefail
           t=$TOOLCHAIN
           if [ "$t" = repo ]; then
-            t=
-            [ ! -f rust-toolchain.toml ] || t=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml | head -1)
-            # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
-            t=${t:-stable}
+            py=python3; command -v python3 >/dev/null || py=python
+            t=$("$py" - <<'PY'
+          import pathlib, sys, tomllib
+          p = pathlib.Path("rust-toolchain.toml")
+          if not p.is_file():
+              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+              print("stable")
+              sys.exit(0)
+          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          if not isinstance(channel, str) or not channel.strip():
+              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+          print(channel.strip())
+          PY
+            )
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1

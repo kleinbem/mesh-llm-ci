@@ -121,15 +121,15 @@ jobs:
           import pathlib, sys, tomllib
           p = pathlib.Path("rust-toolchain.toml")
           if not p.is_file():
+              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+              print("stable")
               sys.exit(0)
-          data = tomllib.loads(p.read_text(encoding="utf-8"))
-          channel = (data.get("toolchain") or {}).get("channel")
-          if isinstance(channel, str):
-              print(channel.strip())
+          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          if not isinstance(channel, str) or not channel.strip():
+              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+          print(channel.strip())
           PY
             )
-            # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
-            t=${t:-stable}
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
 
@@ -289,15 +289,15 @@ jobs:
           import pathlib, sys, tomllib
           p = pathlib.Path("rust-toolchain.toml")
           if not p.is_file():
+              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+              print("stable")
               sys.exit(0)
-          data = tomllib.loads(p.read_text(encoding="utf-8"))
-          channel = (data.get("toolchain") or {}).get("channel")
-          if isinstance(channel, str):
-              print(channel.strip())
+          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          if not isinstance(channel, str) or not channel.strip():
+              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+          print(channel.strip())
           PY
             )
-            # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
-            t=${t:-stable}
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
 
