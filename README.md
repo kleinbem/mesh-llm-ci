@@ -24,7 +24,7 @@ Inputs:
 | `packages` | `auto` | `auto` = upstream planner; or packages to test on every platform |
 | `filter` | (empty) | Test name filter for the macOS/Windows rows, e.g. one module's tests |
 | `targets` | `lib` | `all` also runs the integration tests (`tests/`) on macOS/Windows, which upstream's rows don't |
-| `toolchain` | `1.98.1` | Rust toolchain of the Linux jobs; keep it at the version of upstream's runner image (the `cargo` version in its Clippy job log). A newer stable can fail Clippy on deprecations upstream doesn't see yet. |
+| `toolchain` | `stable` | Rust toolchain of the Linux jobs, as upstream installs current stable. Pin a version only to reproduce an older run. |
 | `platform_toolchain` | `stable` | Rust toolchain of the macOS/Windows rows, as upstream installs current stable there |
 
 ## Run a script
@@ -57,7 +57,7 @@ gh workflow run clippy-diff.yml -R kleinbem/mesh-llm-ci -f repo=kleinbem/buzz-ap
 | `platform` | `windows` | `windows`, `macos` or `linux` |
 | `packages` | workspace | the packages upstream's job lints on that platform, plus changed crates outside them; a package missing at the base (a new crate) is skipped there |
 | `features` | | e.g. Mesh-LLM on Windows: `mesh-llm-system/dynamic-native-runtime,mesh-llm-skippy-adapter/dynamic-native-runtime` |
-| `toolchain` | `repo` | `rust-toolchain.toml`'s channel, or a version (Mesh-LLM: `1.98.1`) |
+| `toolchain` | `repo` | `rust-toolchain.toml`'s channel (`stable` without one, as Mesh-LLM), or a version |
 
 The job summary lists the new findings, the ones the head fixes, and the head's other findings in files the change touches. Check those by hand: a finding removed and an identical one added in the same file cancel out. A collapsed list of all head findings covers changes (features, macros, shared types) that move findings in untouched files.
 
@@ -81,7 +81,7 @@ gh workflow run mutants-semver.yml -R kleinbem/mesh-llm-ci \
 | `features` | (empty) | Comma-separated Cargo features |
 | `release_type` | `minor` | `minor`, `patch`, or `major` for `cargo-semver-checks` |
 | `fail_on_missed` | `false` | Whether surviving or timed-out mutants fail the job (baseline/build errors always fail) |
-| `toolchain` | `repo` | `rust-toolchain.toml`'s channel, or an explicit version (e.g. `1.100.1`) |
+| `toolchain` | `repo` | `rust-toolchain.toml`'s channel (`stable` without one, as Mesh-LLM), or an explicit version (e.g. `1.100.1`) |
 
 The `mutants` job writes a caught/missed/timeout summary to the step summary and uploads `mutants.out` as an artifact. The `semver` job checks each selected crate that has a non-proc-macro library target in both `base` and `head`, skipping binary-only, proc-macro, or newly added crates.
 

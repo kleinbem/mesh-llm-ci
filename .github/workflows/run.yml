@@ -26,8 +26,8 @@ on:
         description: Bash script, run from the checkout root with `set -euo pipefail`
         required: true
       toolchain:
-        description: Rust toolchain; match upstream's runner image (its Clippy job log prints the cargo version)
-        default: "1.98.1"
+        description: Rust toolchain; upstream installs current stable
+        default: stable
         required: true
 
 permissions:
@@ -39,6 +39,9 @@ env:
   SCCACHE_GHA_ENABLED: "true"
   # skippy-ffi builds a static CPU llama.cpp itself (cached below).
   LLAMA_STAGE_BACKEND: cpu
+  # As upstream: less debug info keeps memory and disk within a standard runner.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   run:
@@ -74,7 +77,7 @@ jobs:
       # Platform setup as in check.yml's platform rows, where the repository has it (Mesh-LLM).
       - uses: ./.github/actions/setup-windows-short-paths
         if: ${{ inputs.platform == 'windows' && hashFiles('.github/actions/setup-windows-short-paths/action.yml', '.github/actions/setup-windows-short-paths/action.yaml') != '' }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ inputs.toolchain }}
       - name: Install macOS build dependencies
@@ -96,6 +99,10 @@ jobs:
       # After the checked-out repository's own setup actions: sccache-action
       # exports the cache token to every later step.
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # As check.yml: sccache 0.17+ breaks Windows builds on Rust 1.100 (os error 206,
+        # mozilla/sccache#2787). Drop the pin with the first release that has mozilla/sccache#3026.
+        with:
+          version: v0.16.0
 
       - name: Script
         env:

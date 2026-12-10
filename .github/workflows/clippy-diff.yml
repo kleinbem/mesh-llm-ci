@@ -34,7 +34,7 @@ on:
         description: Comma-separated features (pkg/feature), as the platform row uses them
         default: ""
       toolchain:
-        description: Rust toolchain; "repo" reads rust-toolchain.toml, else e.g. 1.98.1 (upstream's runner)
+        description: Rust toolchain; "repo" reads rust-toolchain.toml (stable without one), or e.g. 1.100.1
         default: repo
         required: true
 
@@ -105,11 +105,23 @@ jobs:
           set -euo pipefail
           t=$TOOLCHAIN
           if [ "$t" = repo ]; then
-            t=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml 2>/dev/null | head -1)
-            [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
+            py=python3; command -v python3 >/dev/null || py=python
+            t=$("$py" - <<'PY'
+          import pathlib, sys, tomllib
+          p = pathlib.Path("rust-toolchain.toml")
+          if not p.is_file():
+              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+              print("stable")
+              sys.exit(0)
+          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          if not isinstance(channel, str) or not channel.strip():
+              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+          print(channel.strip())
+          PY
+            )
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.toolchain }}
           components: clippy

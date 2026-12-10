@@ -43,7 +43,7 @@ on:
         default: false
         required: true
       toolchain:
-        description: Rust toolchain; "repo" reads rust-toolchain.toml, else e.g. 1.100.1 or stable
+        description: Rust toolchain; "repo" reads rust-toolchain.toml (stable without one), or e.g. 1.100.1
         default: repo
         required: true
 
@@ -60,6 +60,9 @@ env:
   RUSTC_WRAPPER: sccache
   # Mesh-LLM: skippy-ffi builds a static CPU llama.cpp itself. Ignored elsewhere.
   LLAMA_STAGE_BACKEND: cpu
+  # As upstream: less debug info keeps memory and disk within a standard runner.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   mutants:
@@ -118,18 +121,19 @@ jobs:
           import pathlib, sys, tomllib
           p = pathlib.Path("rust-toolchain.toml")
           if not p.is_file():
+              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+              print("stable")
               sys.exit(0)
-          data = tomllib.loads(p.read_text(encoding="utf-8"))
-          channel = (data.get("toolchain") or {}).get("channel")
-          if isinstance(channel, str):
-              print(channel.strip())
+          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          if not isinstance(channel, str) or not channel.strip():
+              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+          print(channel.strip())
           PY
             )
-            [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.toolchain }}
 
@@ -285,18 +289,19 @@ jobs:
           import pathlib, sys, tomllib
           p = pathlib.Path("rust-toolchain.toml")
           if not p.is_file():
+              # No rust-toolchain.toml (Mesh-LLM): current stable, as upstream installs.
+              print("stable")
               sys.exit(0)
-          data = tomllib.loads(p.read_text(encoding="utf-8"))
-          channel = (data.get("toolchain") or {}).get("channel")
-          if isinstance(channel, str):
-              print(channel.strip())
+          channel = (tomllib.loads(p.read_text(encoding="utf-8")).get("toolchain") or {}).get("channel")
+          if not isinstance(channel, str) or not channel.strip():
+              sys.exit("::error::rust-toolchain.toml has no [toolchain] channel; pass a toolchain")
+          print(channel.strip())
           PY
             )
-            [ -n "$t" ] || { echo "::error::no rust-toolchain.toml channel; pass a toolchain"; exit 1; }
           fi
           echo "toolchain=$t" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.toolchain }}
 
