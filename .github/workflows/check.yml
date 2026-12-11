@@ -67,7 +67,8 @@ jobs:
           set -euo pipefail
           [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid repo"; exit 1; }
           [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref"; exit 1; }
-          [[ "$PACKAGES" =~ ^[A-Za-z0-9_\ -]*$ ]] || { echo "::error::invalid packages"; exit 1; }
+          # Every name starts with a letter, digit or "_", so none can read as a cargo option.
+          [[ "$PACKAGES" =~ ^(\ *[A-Za-z0-9_][A-Za-z0-9_-]*)*\ *$ ]] || { echo "::error::invalid packages"; exit 1; }
           [[ "$FILTER" =~ ^[A-Za-z0-9_:]*$ ]] || { echo "::error::invalid filter"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,7 +85,12 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "## Checking \`$REPO@${sha:0:12}\`" >> "$GITHUB_STEP_SUMMARY"
           # check.yml mirrors this file; a changed lane list means check.yml needs an update.
-          yq '.jobs | keys | .[]' .github/workflows/ci.yml | tr '\n' ' ' | tee -a "$GITHUB_STEP_SUMMARY"
+          # Only a summary line, so it never fails the run.
+          if lanes=$(yq '.jobs | keys | .[]' .github/workflows/ci.yml 2>/dev/null); then
+            echo "Upstream ci.yml jobs: $(tr '\n' ' ' <<<"$lanes")" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::could not list the jobs of .github/workflows/ci.yml"
+          fi
 
   lint:
     needs: resolve
@@ -133,13 +139,15 @@ jobs:
           FILTER: ${{ inputs.filter }}
         run: |
           set -euo pipefail
-          if [ -z "$PACKAGES" ] && [ -z "$FILTER" ]; then
+          read -ra packages <<<"$PACKAGES"
+          if [ ${#packages[@]} -eq 0 ] && [ -z "$FILTER" ]; then
             just test-rust --locked --no-fail-fast
           else
+            # As the recipe: plain cargo test, narrowed to the given packages or filter.
             scope=(--workspace)
-            if [ -n "$PACKAGES" ]; then
+            if [ ${#packages[@]} -gt 0 ]; then
               scope=()
-              for p in $PACKAGES; do scope+=(-p "$p"); done
+              for p in "${packages[@]}"; do scope+=("--package=$p"); done
             fi
             cargo test --locked --no-fail-fast "${scope[@]}" ${FILTER:+"$FILTER"}
           fi

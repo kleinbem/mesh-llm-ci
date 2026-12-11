@@ -1,6 +1,6 @@
 # mesh-llm-ci
 
-Run Mesh-LLM crate checks and tests on GitHub's Windows and macOS runners for any fork commit, before opening an upstream PR.
+Run Mesh-LLM's upstream CI lanes (Linux, macOS, Windows) on GitHub-hosted runners for any fork commit, before opening an upstream PR.
 
 Upstream CI ([Mesh-LLM/mesh-llm](https://github.com/Mesh-LLM/mesh-llm)) runs a fork PR only after a maintainer approves it. `check.yml` runs the lanes of upstream's `ci.yml` on any commit instead. Each job uses the checked-out repository's own setup action (toolchain, sccache, linkers) and `just` recipes, so it follows upstream's toolchain and steps without copies here.
 
@@ -26,7 +26,7 @@ Inputs:
 
 ## Run a script
 
-For checks the fixed lanes can't express (extra environment, a fake fixture, a built binary's output, a race repeated under load), `run.yml` runs a bash script from the checkout root on one platform, with the same toolchain and llama.cpp setup:
+For checks the fixed lanes can't express (extra environment, a fake fixture, a built binary's output, a race repeated under load), `run.yml` runs a bash script from the checkout root on one platform, with its own toolchain and llama.cpp setup:
 
 ```sh
 gh workflow run run.yml -R kleinbem/mesh-llm-ci -f repo=kleinbem/mesh-llm -f ref="$sha" -f platform=linux -f script='
