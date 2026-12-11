@@ -1,7 +1,8 @@
 name: Check
 
 # Pre-flight checks for a Mesh-LLM fork commit while an upstream PR waits for CI
-# approval. Upstream's own planner (`xtask ci plan`) picks the crates and rows.
+# approval. Mirrors upstream's ci.yml lanes; each job uses the checked-out
+# repository's own setup action and just recipes, so toolchain and steps follow it.
 # no-link: approval-gated fork CI is upstream policy, not a bug; this covers any PR.
 #   gh workflow run check.yml -R kleinbem/mesh-llm-ci -f ref=<full sha>
 
@@ -15,440 +16,309 @@ on:
       ref:
         description: Full commit SHA (take it from git or the API), branch or tag
         required: true
-      upstream:
-        description: Upstream repository whose main is the base
-        default: Mesh-LLM/mesh-llm
+      lanes:
+        description: '"all" = every upstream ci.yml lane; "rust" = Lint and Test only'
+        type: choice
+        options: [all, rust]
+        default: all
         required: true
       packages:
-        description: '"auto" = upstream planner; or space-separated Cargo packages to test on every platform'
-        default: auto
-        required: true
-      filter:
-        description: Optional test name filter for the macOS/Windows rows (cargo test <filter>)
+        description: Optional space-separated Cargo packages for the Test rows instead of the whole workspace
         default: ""
         required: false
-      targets:
-        description: 'Test targets of the macOS/Windows rows: "lib" as upstream runs them, or "all" to add integration tests'
-        type: choice
-        options: [lib, all]
-        default: lib
-        required: true
-      toolchain:
-        description: Rust toolchain of the Linux jobs; upstream installs current stable
-        default: stable
-        required: true
-      platform_toolchain:
-        description: Rust toolchain of the macOS/Windows rows; upstream installs current stable there
-        default: stable
-        required: true
+      filter:
+        description: Optional test name filter for the Test rows (cargo test <filter>)
+        default: ""
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  # "|" can't occur in repo names, refs, crate names or versions; free text goes last.
-  group: check|${{ inputs.repo }}|${{ inputs.ref }}|${{ inputs.upstream }}|${{ inputs.packages }}|${{ inputs.targets }}|${{ inputs.toolchain }}|${{ inputs.platform_toolchain }}|${{ inputs.filter }}
+  # "|" can't occur in repo names, refs or crate names; free text goes last.
+  group: check|${{ inputs.repo }}|${{ inputs.ref }}|${{ inputs.lanes }}|${{ inputs.packages }}|${{ inputs.filter }}
   cancel-in-progress: false
 
 env:
-  CARGO_TERM_COLOR: always
-  # The repository routes rustc through sccache; keep it, cached in this repo.
-  SCCACHE_GHA_ENABLED: "true"
-  # As upstream: less debug info keeps memory and disk within a standard runner.
+  # As upstream's ci.yml.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+  MODEL_URL: https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/9e6855bc4be717fca1ef21360a1db4b29d5c559a/SmolLM2-135M-Instruct-Q8_0.gguf
+  MODEL_SHA256: c4a3dd037301b6ecea31d6da37f5cd793ead920dd5ddfe6d589294628d6ce66a
+  SPLIT_MODEL: meshllm/Llama-3.2-1B-Instruct-Q4_K_M-layers@0d6f65863c57efa6fdd59d827eedd4f50e22cb27
 
 jobs:
-  plan:
-    name: Plan
+  resolve:
+    name: Resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     outputs:
-      base: ${{ steps.plan.outputs.base }}
-      # The commit Plan resolved; later jobs check out this, not a ref that may move.
-      head: ${{ steps.plan.outputs.head }}
-      clippy: ${{ steps.plan.outputs.clippy }}
-      tests: ${{ steps.plan.outputs.tests }}
-      platforms: ${{ steps.plan.outputs.platforms }}
-      packages: ${{ steps.plan.outputs.packages }}
-      shared_crates: ${{ steps.plan.outputs.shared_crates }}
-      windows_crates: ${{ steps.plan.outputs.windows_crates }}
-      windows_dynamic_crates: ${{ steps.plan.outputs.windows_dynamic_crates }}
+      # Every job checks out this commit, not a ref that may move.
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - name: Validate inputs
         env:
           REPO: ${{ inputs.repo }}
           REF: ${{ inputs.ref }}
-          UPSTREAM: ${{ inputs.upstream }}
           PACKAGES: ${{ inputs.packages }}
           FILTER: ${{ inputs.filter }}
-          TOOLCHAIN: ${{ inputs.toolchain }}
-          PLATFORM_TOOLCHAIN: ${{ inputs.platform_toolchain }}
         run: |
           set -euo pipefail
           [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid repo"; exit 1; }
-          [[ "$UPSTREAM" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid upstream"; exit 1; }
           [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref"; exit 1; }
-          [[ "$PACKAGES" =~ ^[A-Za-z0-9_\ -]+$ ]] || { echo "::error::invalid packages"; exit 1; }
+          # Every name starts with a letter, digit or "_", so none can read as a cargo option.
+          [[ "$PACKAGES" =~ ^(\ *[A-Za-z0-9_][A-Za-z0-9_-]*)*\ *$ ]] || { echo "::error::invalid packages"; exit 1; }
           [[ "$FILTER" =~ ^[A-Za-z0-9_:]*$ ]] || { echo "::error::invalid filter"; exit 1; }
-          [[ "$TOOLCHAIN" =~ ^(stable|beta|nightly|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || { echo "::error::invalid toolchain"; exit 1; }
-          [[ "$PLATFORM_TOOLCHAIN" =~ ^(stable|beta|nightly|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || { echo "::error::invalid platform_toolchain"; exit 1; }
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
           persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ inputs.toolchain }}
-
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
-      - id: plan
-        name: Run upstream's planner
+      - id: resolve
+        name: Resolve the commit
         env:
-          UPSTREAM: ${{ inputs.upstream }}
-          PACKAGES: ${{ inputs.packages }}
+          REPO: ${{ inputs.repo }}
         run: |
           set -euo pipefail
-          git fetch --quiet "https://github.com/$UPSTREAM" main
-          base=$(git merge-base FETCH_HEAD HEAD)
-          head=$(git rev-parse HEAD)
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "head=$head" >> "$GITHUB_OUTPUT"
-          git diff --name-only "$base" "$head" > "$RUNNER_TEMP/changed.txt"
-          echo "Changed files against $UPSTREAM main (merge base ${base:0:12}):"
-          cat "$RUNNER_TEMP/changed.txt"
-          cargo build --locked -p xtask --bin xtask --quiet
-          manifests=$(mktemp -d)
-          git archive --format=tar HEAD -- ci/ownership.yml ci/slices.yml | tar -x -C "$manifests"
-          jq -Rsc --arg base "$base" --arg head "$head" \
-            '{profile: "pr-ready", event_name: "pull_request", source_sha: $head, base_sha: $base,
-              changed_files: (split("\n") | map(select(length > 0)))}' "$RUNNER_TEMP/changed.txt" \
-            | target/debug/xtask ci plan --manifest-root "$manifests" > "$RUNNER_TEMP/plan.json"
-          jq -c '{domains, required_slices}' "$RUNNER_TEMP/plan.json"
-          # Upstream's platform rows test fixed crate sets from this workflow,
-          # resolved by its own resolver, not every directly changed crate.
-          wf=.github/workflows/ci-platform-checks-slice.yml
-          upstream_crates() {
-            local spec
-            spec=$(yq -o=json "[.. | select(has(\"id\") and .id == \"$1\")][0].with" "$wf")
-            target/debug/xtask repository cargo-packages --generation "$(jq -r .generation <<<"$spec")" \
-              --crates "$(jq -r .crates <<<"$spec")" --cargo "$(command -v cargo)"
-          }
-          if [ "$PACKAGES" = auto ]; then
-            clippy=$(jq -c '[.matrices.clippy[].crates[]] | unique' "$RUNNER_TEMP/plan.json")
-            tests=$(jq -c '{include: [.matrices.rust_tests[] | {id, crates: (.crates | join(" "))}]}' "$RUNNER_TEMP/plan.json")
-            packages=$(jq -r '.direct_crates | join(" ")' "$RUNNER_TEMP/plan.json")
-            platforms=$(jq -c '[.matrices.platform_checks[] | select(.kind == "unit") | .platform] | unique' "$RUNNER_TEMP/plan.json")
-            shared_crates=$(upstream_crates packages)
-            windows_crates=$(upstream_crates windows_packages)
-            windows_dynamic_crates=$(upstream_crates windows_dynamic_packages)
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "## Checking \`$REPO@${sha:0:12}\`" >> "$GITHUB_STEP_SUMMARY"
+          # check.yml mirrors this file; a changed lane list means check.yml needs an update.
+          # Only a summary line, so it never fails the run.
+          if lanes=$(yq '.jobs | keys | .[]' .github/workflows/ci.yml 2>/dev/null); then
+            echo "Upstream ci.yml jobs: $(tr '\n' ' ' <<<"$lanes")" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            clippy=$(jq -Rc 'split(" ") | map(select(length > 0))' <<<"$PACKAGES")
-            tests=$(jq -Rc '{include: [{id: "packages", crates: .}]}' <<<"$PACKAGES")
-            packages="$PACKAGES"
-            platforms='["macos","windows"]'
-            shared_crates=$(jq -Rc 'split(" ") | map(select(length > 0))' <<<"$PACKAGES")
-            windows_crates='[]'
-            # Given crates that upstream tests on Windows with the dynamic
-            # runtime get it here too; skippy-ffi's build doesn't run there.
-            windows_dynamic_crates=$(jq -c --argjson d "$(upstream_crates windows_dynamic_packages)" \
-              'map(select(IN($d[])))' <<<"$shared_crates")
+            echo "::warning::could not list the jobs of .github/workflows/ci.yml"
           fi
-          {
-            echo "clippy=$clippy"
-            echo "tests=$tests"
-            echo "packages=$packages"
-            echo "shared_crates=$shared_crates"
-            echo "windows_crates=$windows_crates"
-            echo "windows_dynamic_crates=$windows_dynamic_crates"
-            echo "platforms=$(jq -c '{include: [.[] | if . == "macos" then {platform: ., os: "macos-15"} else {platform: ., os: "windows-2022"} end]}' <<<"$platforms")"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "## Plan for \`${head:0:12}\`"
-            echo "- Base: \`$UPSTREAM\` main, merge base \`${base:0:12}\`"
-            echo "- Domains: $(jq -r '.domains | join(", ")' "$RUNNER_TEMP/plan.json")"
-            echo "- Clippy: $(jq -r 'join(" ")' <<<"$clippy")"
-            echo "- Test batches: $(jq -r '[.include[].crates] | join(" | ")' <<<"$tests")"
-            echo "- Platform rows: $(jq -r 'join(", ")' <<<"$platforms"): $(jq -r 'join(" ")' <<<"$shared_crates"); Windows also $(jq -r 'join(" ")' <<<"$windows_crates") and, with the dynamic runtime, $(jq -r 'join(" ")' <<<"$windows_dynamic_crates")"
-          } >> "$GITHUB_STEP_SUMMARY"
 
-  quality:
-    name: Quality
-    needs: plan
+  lint:
+    needs: resolve
+    name: Lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      LLAMA_STAGE_BACKEND: cpu
+    timeout-minutes: 30
     steps:
-      - name: Free disk space
-        # Large test crates (mesh-llm-host-runtime) don't fit a standard runner otherwise.
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repo }}
-          ref: ${{ needs.plan.outputs.head }}
-          fetch-depth: 0
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: ./.github/actions/setup
+      - run: just lint --locked
+
+  test:
+    needs: resolve
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: ${{ inputs.toolchain }}
-          components: clippy, rustfmt
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-      - name: Cache the llama.cpp build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .deps
-          key: llama-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('skippy/llama_cpp/upstream.txt', 'skippy/llama_cpp/patches/**', 'skippy/scripts/build-llama.sh', 'skippy/scripts/prepare-llama.sh') }}
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: cargo-machete@0.9.2
-      - name: Rust format
-        if: ${{ !cancelled() }}
-        run: cargo fmt --all -- --check
-      - name: Clippy (planned crates)
-        if: ${{ !cancelled() && needs.plan.outputs.clippy != '[]' }}
+          repository: ${{ inputs.repo }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check Windows release ZIP entry names
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: scripts/tests/windows-release-zip-test.ps1
+      # This repo's checkout path is longer than upstream's and repeats in every -L
+      # flag, which pushes rustc's command line past Windows' limit (os error 206).
+      - name: Use a short target directory on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'CARGO_TARGET_DIR=C:/t' >> "$GITHUB_ENV"
+      - name: Tests
+        shell: bash
         env:
-          CRATES: ${{ needs.plan.outputs.clippy }}
+          PACKAGES: ${{ inputs.packages }}
+          FILTER: ${{ inputs.filter }}
         run: |
           set -euo pipefail
-          args=()
-          while IFS= read -r c; do args+=(-p "$c"); done < <(jq -r '.[]' <<<"$CRATES")
-          cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
-      - name: CI contracts and consistency
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          cargo build --locked -p xtask --bin xtask --quiet
-          target/debug/xtask repo-consistency no-console-print
-          target/debug/xtask repository env-mutation-census
-          target/debug/xtask repo-consistency ci-crate-lists
-      - name: Unused dependencies
-        if: ${{ !cancelled() }}
-        run: cargo machete
+          read -ra packages <<<"$PACKAGES"
+          if [ ${#packages[@]} -eq 0 ] && [ -z "$FILTER" ]; then
+            just test-rust --locked --no-fail-fast
+          else
+            # As the recipe: plain cargo test, narrowed to the given packages or filter.
+            scope=(--workspace)
+            if [ ${#packages[@]} -gt 0 ]; then
+              scope=()
+              for p in "${packages[@]}"; do scope+=("--package=$p"); done
+            fi
+            cargo test --locked --no-fail-fast "${scope[@]}" ${FILTER:+"$FILTER"}
+          fi
 
-  contracts:
-    # Upstream's Quality "CI contracts and consistency" job: the xtask contract
-    # tests pin repository facts such as the env mutation census totals, which
-    # the census command alone doesn't check.
-    name: CI contracts
-    needs: plan
+  ui:
+    needs: resolve
+    if: inputs.lanes == 'all'
+    name: Console
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repo }}
-          ref: ${{ needs.plan.outputs.head }}
-          fetch-depth: 0
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
         with:
-          toolchain: ${{ inputs.toolchain }}
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+          version: 10.34.5
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.20.0
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: just
-      # The checked-out repository's own actions, as upstream's job uses them.
-      - uses: ./.github/actions/install-actionlint
-      - name: Validate GitHub Actions
-        run: actionlint -config-file .github/actionlint.yaml
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - run: just test-ui
+
+  deny:
+    needs: resolve
+    if: inputs.lanes == 'all'
+    name: Dependency advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just,cargo-deny
+      # cargo deny only runs cargo metadata, which doesn't need .cargo/config.toml's sccache.
+      - run: just deny
+        env:
+          RUSTC_WRAPPER: ""
+
+  website:
+    needs: resolve
+    if: inputs.lanes == 'all'
+    name: Public website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.20.0
-          package-manager-cache: false
-      - uses: ./.github/actions/prepare-python-sdk-source
-      - uses: ./.github/actions/prepare-python-research-source
-      - name: CI, packaging and SDK contracts
-        run: |
-          just ci-automation-contracts
-          just ci-legacy-contracts
-      - name: Publish crate chain and release targets
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          cargo run --locked -p xtask -- repo-consistency publish-crates
-          cargo run --locked -p xtask -- repo-consistency release-targets
+      - run: scripts/ci-website.sh
 
-  rust-tests:
-    name: Rust tests (${{ matrix.id }})
-    needs: plan
-    if: ${{ needs.plan.outputs.tests != '{"include":[]}' }}
+  # Upstream's smoke on the pinned Skippy release; Skippy-Ref overrides aren't mirrored.
+  smoke:
+    needs: resolve
+    if: inputs.lanes == 'all'
+    name: Inference smoke (CPU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.tests) }}
-    env:
-      # skippy-ffi builds a static CPU llama.cpp itself (cached below).
-      LLAMA_STAGE_BACKEND: cpu
+    timeout-minutes: 60
     steps:
-      - name: Free disk space
-        # Large test crates (mesh-llm-host-runtime) don't fit a standard runner otherwise.
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repo }}
-          ref: ${{ needs.plan.outputs.head }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ inputs.toolchain }}
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-      - name: Cache the llama.cpp build
+      - uses: ./.github/actions/setup
+      - name: Download the CPU runtime of the pinned Skippy release
+        run: scripts/fetch-skippy-runtime.sh skippy-runtime cpu
+      - name: Restore the test model
+        id: model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .deps
-          key: llama-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('skippy/llama_cpp/upstream.txt', 'skippy/llama_cpp/patches/**', 'skippy/scripts/build-llama.sh', 'skippy/scripts/prepare-llama.sh') }}
-      - name: Tests
+          path: smoke-model.gguf
+          key: smoke-model-${{ env.MODEL_SHA256 }}
+      - name: Download the test model
+        if: steps.model.outputs.cache-hit != 'true'
+        run: curl -fL --retry 3 --max-time 600 -o smoke-model.gguf "$MODEL_URL"
+      - run: echo "$MODEL_SHA256  smoke-model.gguf" | sha256sum -c -
+      - name: Build MeshLLM
         env:
-          CRATES: ${{ matrix.crates }}
-        run: |
-          set -euo pipefail
-          for c in $CRATES; do
-            echo "::group::cargo test -p $c"
-            cargo test --locked -p "$c"
-            echo "::endgroup::"
-          done
+          MESH_LLM_SKIP_UI: "1"
+        run: just mesh
+      - name: Run inference
+        run: just smoke skippy-runtime smoke-model.gguf
+      - name: Form a two-node mesh and route requests through it
+        env:
+          MESH_LLM_NATIVE_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/skippy-runtime
+        run: scripts/ci-two-node-client-serving-smoke.sh target/debug/mesh-llm target/debug smoke-model.gguf
+      - name: Restore the split layer package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: split-hf
+          key: split-package-${{ env.SPLIT_MODEL }}
+      - name: Split a model across two serving nodes
+        env:
+          MESH_LLM_NATIVE_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/skippy-runtime
+        run: python3 scripts/ci-two-node-split-smoke.py target/debug/mesh-llm "$SPLIT_MODEL" --device CPU --hf-home split-hf
+      - name: Run the tests that need a runtime
+        run: just test-with-runtime skippy-runtime --locked
 
-  platform:
-    name: ${{ matrix.platform }} unit tests
-    needs: plan
-    if: ${{ needs.plan.outputs.platforms != '{"include":[]}' && needs.plan.outputs.packages != '' }}
+  cpu_smoke_platforms:
+    needs: resolve
+    if: inputs.lanes == 'all'
+    name: CPU host smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.platforms) }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      # macOS: skippy-ffi builds a static CPU llama.cpp itself (cached below).
-      LLAMA_STAGE_BACKEND: cpu
+      matrix:
+        include:
+          - os: macos-15
+            python: python3
+            binary: target/debug/mesh-llm
+          - os: windows-2022
+            python: python
+            binary: target/debug/mesh-llm.exe
+          - os: windows-11-arm
+            python: python
+            binary: target/aarch64-pc-windows-msvc/debug/mesh-llm.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repo }}
-          ref: ${{ needs.plan.outputs.head }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      # Platform setup as in upstream's platform checks, using the checked-out
-      # repository's own actions.
-      - uses: ./.github/actions/setup-windows-short-paths
-        if: ${{ matrix.platform == 'windows' }}
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: ./.github/actions/setup
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model
         with:
-          toolchain: ${{ inputs.platform_toolchain }}
-          components: clippy
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        # As upstream: sccache 0.17+ expands Cargo's rustc argfile, which exceeds the
-        # Windows command-line limit with Rust 1.100 (os error 206, mozilla/sccache#2787).
-        # Drop the pin with the first release that has mozilla/sccache#3026.
-        with:
-          version: v0.16.0
-      - name: Configure macOS linker
-        if: ${{ matrix.platform == 'macos' }}
-        uses: ./.github/actions/setup-macos-lld
-      - name: Install macOS build dependencies
-        if: ${{ matrix.platform == 'macos' }}
-        run: brew install cmake ninja
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        if: ${{ matrix.platform == 'windows' }}
-        with:
-          arch: x64
-      - name: Cache the llama.cpp build
-        if: ${{ matrix.platform == 'macos' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .deps
-          key: llama-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('skippy/llama_cpp/upstream.txt', 'skippy/llama_cpp/patches/**', 'skippy/scripts/build-llama.sh', 'skippy/scripts/prepare-llama.sh') }}
-      - name: Tests of the platform crate lists
+          path: smoke-model.gguf
+          key: smoke-model-${{ env.MODEL_SHA256 }}
+      - name: Download the test model
+        if: steps.model.outputs.cache-hit != 'true'
+        shell: bash
+        run: curl -fL --retry 3 --max-time 600 -o smoke-model.gguf "$MODEL_URL"
+      - name: Check the test model
+        shell: bash
+        run: echo "$MODEL_SHA256  smoke-model.gguf" | sha256sum -c -
+      - name: Build MeshLLM host
+        if: matrix.os != 'windows-11-arm'
         env:
-          SHARED_CRATES: ${{ needs.plan.outputs.shared_crates }}
-          WINDOWS_CRATES: ${{ needs.plan.outputs.windows_crates }}
-          WINDOWS_DYNAMIC_CRATES: ${{ needs.plan.outputs.windows_dynamic_crates }}
-          # Not PLATFORM: Windows env names are case-insensitive, and msvc-dev-cmd
-          # sets Platform=x64.
-          CHECK_PLATFORM: ${{ matrix.platform }}
-          FILTER: ${{ inputs.filter }}
-          TARGETS: ${{ inputs.targets }}
-        run: |
-          set -euo pipefail
-          run_test() {
-            local c=$1
-            shift
-            # Unit tests live in the library, or in the binaries of a binary-only
-            # crate (xtask).
-            libs=$(cargo metadata --no-deps --format-version 1 | jq --arg c "$c" \
-              '[.packages[] | select(.name == $c) | .targets[].kind[]
-                | select(IN("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"))] | length' | tr -d '\r')
-            if [ "$TARGETS" = all ]; then
-              args=(-p "$c")
-            elif [ "$libs" -gt 0 ]; then
-              args=(-p "$c" --lib)
-            else
-              args=(-p "$c" --bins)
-            fi
-            args+=("$@")
-            if [ -n "$FILTER" ]; then args+=("$FILTER"); fi
-            echo "::group::cargo test ${args[*]}"
-            cargo test --locked "${args[@]}"
-            echo "::endgroup::"
-          }
-          # As upstream's rows: on Windows skippy-ffi's llama.cpp build script
-          # doesn't run, so crates that reach it use the dynamic native runtime,
-          # whose build script returns early.
-          for c in $(jq -r '.[]' <<<"$SHARED_CRATES" | tr -d '\r'); do
-            if [ "$CHECK_PLATFORM" = windows ] && jq -e --arg c "$c" 'index($c)' <<<"$WINDOWS_DYNAMIC_CRATES" >/dev/null; then
-              continue
-            elif [ "$CHECK_PLATFORM" = windows ] && [ "$c" = mesh-llm-skippy-adapter ]; then
-              run_test "$c" --features mesh-llm-skippy-adapter/dynamic-native-runtime
-            else
-              run_test "$c"
-            fi
-          done
-          if [ "$CHECK_PLATFORM" = windows ]; then
-            for c in $(jq -r '.[]' <<<"$WINDOWS_CRATES" | tr -d '\r'); do run_test "$c"; done
-            for c in $(jq -r '.[]' <<<"$WINDOWS_DYNAMIC_CRATES" | tr -d '\r'); do
-              run_test "$c" --features mesh-llm-system/dynamic-native-runtime
-            done
-          fi
-      - name: Clippy of the changed crates
-        # Upstream runs Clippy on Linux only, so code behind cfg gates can warn on
-        # these targets unnoticed (Mesh-LLM#2939: dead_code on Windows). Only the
-        # changed crates this row tests, with the same Windows features.
-        if: ${{ !cancelled() }}
+          MESH_LLM_SKIP_UI: "1"
+        run: just mesh debug
+      - name: Build MeshLLM with its adjacent ARM64 CPU runtime
+        if: matrix.os == 'windows-11-arm'
         env:
-          PACKAGES: ${{ needs.plan.outputs.packages }}
-          SHARED_CRATES: ${{ needs.plan.outputs.shared_crates }}
-          WINDOWS_CRATES: ${{ needs.plan.outputs.windows_crates }}
-          WINDOWS_DYNAMIC_CRATES: ${{ needs.plan.outputs.windows_dynamic_crates }}
-          CHECK_PLATFORM: ${{ matrix.platform }}
-        run: |
-          set -euo pipefail
-          tested=$(jq -r '.[]' <<<"$SHARED_CRATES" | tr -d '\r')
-          if [ "$CHECK_PLATFORM" = windows ]; then
-            tested+=$'\n'$(jq -r '.[]' <<<"$WINDOWS_CRATES $WINDOWS_DYNAMIC_CRATES" | tr -d '\r')
-          fi
-          for c in $PACKAGES; do
-            grep -qxF "$c" <<<"$tested" || continue
-            args=(-p "$c")
-            if [ "$CHECK_PLATFORM" = windows ] && jq -e --arg c "$c" 'index($c)' <<<"$WINDOWS_DYNAMIC_CRATES" >/dev/null; then
-              args+=(--features mesh-llm-system/dynamic-native-runtime)
-            elif [ "$CHECK_PLATFORM" = windows ] && [ "$c" = mesh-llm-skippy-adapter ]; then
-              args+=(--features mesh-llm-skippy-adapter/dynamic-native-runtime)
-            fi
-            echo "::group::cargo clippy ${args[*]}"
-            # --no-deps: the row judges the changed crate only; workspace crates
-            # it depends on are linted where they change.
-            cargo clippy --locked "${args[@]}" --all-targets --no-deps -- -D warnings
-            echo "::endgroup::"
-          done
+          MESH_LLM_SKIP_UI: "1"
+        run: just build backend=cpu
+      - name: Run ARM64 CPU smoke from the build output
+        if: matrix.os == 'windows-11-arm'
+        env:
+          PY: ${{ matrix.python }}
+          BIN: ${{ matrix.binary }}
+        shell: bash
+        run: '"$PY" scripts/ci-cpu-host-smoke.py "$BIN" smoke-model.gguf --adjacent-runtime'
+      - name: Run CPU host smoke
+        env:
+          PY: ${{ matrix.python }}
+          BIN: ${{ matrix.binary }}
+        shell: bash
+        run: '"$PY" scripts/ci-cpu-host-smoke.py "$BIN" smoke-model.gguf'
