@@ -2,7 +2,7 @@
 
 Run Mesh-LLM crate checks and tests on GitHub's Windows and macOS runners for any fork commit, before opening an upstream PR.
 
-Upstream CI ([Mesh-LLM/mesh-llm](https://github.com/Mesh-LLM/mesh-llm)) runs a fork PR only after a maintainer approves it, and its Linux and Clippy jobs need a private runner image, so they can't run on a fork. This repo is a pre-flight check, not a replica: upstream's own planner (`xtask ci plan`) decides which crates get Clippy and tests and which platform rows run, and the platform setup reuses the checked-out repository's own actions.
+Upstream CI ([Mesh-LLM/mesh-llm](https://github.com/Mesh-LLM/mesh-llm)) runs a fork PR only after a maintainer approves it. `check.yml` runs the lanes of upstream's `ci.yml` on any commit instead. Each job uses the checked-out repository's own setup action (toolchain, sccache, linkers) and `just` recipes, so it follows upstream's toolchain and steps without copies here.
 
 ## Run
 
@@ -20,12 +20,9 @@ Inputs:
 |---|---|---|
 | `repo` | `kleinbem/mesh-llm` | Repository to check out |
 | `ref` | (required) | Full commit SHA, branch or tag |
-| `upstream` | `Mesh-LLM/mesh-llm` | Repository whose `main` is the base |
-| `packages` | `auto` | `auto` = upstream planner; or packages to test on every platform |
-| `filter` | (empty) | Test name filter for the macOS/Windows rows, e.g. one module's tests |
-| `targets` | `lib` | `all` also runs the integration tests (`tests/`) on macOS/Windows, which upstream's rows don't |
-| `toolchain` | `stable` | Rust toolchain of the Linux jobs, as upstream installs current stable. Pin a version only to reproduce an older run. |
-| `platform_toolchain` | `stable` | Rust toolchain of the macOS/Windows rows, as upstream installs current stable there |
+| `lanes` | `all` | `all` = every `ci.yml` lane; `rust` = Lint and Test only |
+| `packages` | (empty) | Cargo packages for the Test rows instead of the whole workspace |
+| `filter` | (empty) | Test name filter for the Test rows, e.g. one module's tests |
 
 ## Run a script
 
@@ -87,18 +84,11 @@ The `mutants` job writes a caught/missed/timeout summary to the step summary and
 
 ## Jobs
 
-| Job | Like upstream's | What it runs |
-|---|---|---|
-| Plan | `plan-ci` | merge base with upstream `main`, changed files, `xtask ci plan` (profile `pr-ready`) |
-| Quality | Quality lane | `cargo fmt --check`, Clippy `-D warnings` over the planned crates, `no-console-print`, env-mutation census, `ci-crate-lists`, `cargo machete` |
-| CI contracts | Quality's "CI contracts and consistency" | actionlint, `just ci-automation-contracts` and `ci-legacy-contracts` (the xtask contract tests, e.g. the env mutation census baseline), `publish-crates`, `release-targets` |
-| Rust tests | Linux rust-tests slice | `cargo test` per planned batch, static CPU llama.cpp |
-| macOS / Windows unit tests | platform checks (unit rows the planner selects) | `cargo test --lib` (`--bins` for binary-only crates such as `xtask`), optionally narrowed by `filter`, of upstream's fixed crate lists for these rows with `packages: auto`, or of the given `packages`; `targets: all` runs plain `cargo test` instead (lib, bins, `tests/`, doctests) |
+The jobs carry upstream's `ci.yml` names: Lint (`just lint`), Test on Linux, macOS and Windows (`just test-rust`), Console (`just test-ui`), Dependency advisories (`just deny`), Public website, Inference smoke (CPU) and CPU host smoke on macOS, Windows and Windows ARM64. Resolve lists `ci.yml`'s jobs in its summary; when that list changes, update `check.yml`.
 
 ## Differences from upstream
 
-- Linux jobs run on `ubuntu-24.04` instead of the private `ghcr.io/mesh-llm/mesh-llm-cuda-runner` image.
-- `skippy-ffi` builds a static CPU llama.cpp itself (Linux, macOS; `.deps` cached per platform and pin); upstream's macOS row uses a static Metal build. On Windows, crates that reach `skippy-ffi` use `mesh-llm-system/dynamic-native-runtime`, as upstream's Windows unit row does.
-- With `packages: auto` the platform rows test upstream's fixed crate lists, not every changed crate, so `targets: all` doesn't reach the integration tests of a changed crate outside them. Name the crates in `packages` to cover those.
-- No product builds, smokes, SDK or GPU rows.
-- Inputs reach the shell only through environment variables and are validated in the `plan` job.
+- Smokes use the pinned Skippy release; a `Skippy-Ref` override from a PR body isn't mirrored.
+- No `PR / …` gate jobs; their results are the lanes above.
+- `packages` and `filter` narrow the Test rows, which upstream always runs over the whole workspace.
+- Inputs reach the shell only through environment variables and are validated in the Resolve job.
