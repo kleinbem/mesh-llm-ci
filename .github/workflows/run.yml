@@ -118,4 +118,7 @@ jobs:
           printf '%s\n' "$SCRIPT" > "$RUNNER_TEMP/script.sh"
           echo "::group::script"; cat "$RUNNER_TEMP/script.sh"; echo "::endgroup::"
           [[ -z ${ACTIONS_RUNTIME_TOKEN:-} ]] || { echo "::error::cache token still set"; exit 1; }
+          # As check.yml: a script that tests some packages still needs every
+          # workspace crate for tests that run `cargo metadata --offline`.
+          [[ ! -f Cargo.lock ]] || cargo fetch --locked
           bash -euo pipefail "$RUNNER_TEMP/script.sh"

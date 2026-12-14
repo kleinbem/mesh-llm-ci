@@ -149,6 +149,10 @@ jobs:
               scope=()
               for p in "${packages[@]}"; do scope+=("--package=$p"); done
             fi
+            # A narrowed build downloads only its own crates, but upstream's
+            # raw_json_dependency test runs `cargo metadata --offline` over
+            # the whole workspace.
+            cargo fetch --locked
             cargo test --locked --no-fail-fast "${scope[@]}" ${FILTER:+"$FILTER"}
           fi
 
