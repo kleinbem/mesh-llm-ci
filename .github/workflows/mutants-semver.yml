@@ -173,6 +173,11 @@ jobs:
             args+=(--features "$FEATURES")
           fi
 
+          # With -p the baseline downloads only those packages' crates, and a
+          # test that runs `cargo metadata --offline` over the workspace fails it.
+          # Best effort: a repository without a lockfile, or with a stale one,
+          # still gets its mutants run.
+          [[ ! -f Cargo.lock ]] || cargo fetch --locked || echo "::warning::cargo fetch --locked failed; a test that needs every workspace crate offline may fail"
           rc=0
           cargo mutants "${args[@]}" || rc=$?
 

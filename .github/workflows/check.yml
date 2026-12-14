@@ -121,17 +121,19 @@ jobs:
           repository: ${{ inputs.repo }}
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
+      # This repo's checkout path is longer than upstream's and repeats in every -L
+      # flag, which pushes rustc's command line past Windows' limit (os error 206).
+      # Set before the setup action: it creates the directories ONNX Runtime's
+      # build script writes into, under the target directory it finds.
+      - name: Use a short target directory on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'CARGO_TARGET_DIR=C:/t' >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup
       - name: Check Windows release ZIP entry names
         if: runner.os == 'Windows'
         shell: powershell
         run: scripts/tests/windows-release-zip-test.ps1
-      # This repo's checkout path is longer than upstream's and repeats in every -L
-      # flag, which pushes rustc's command line past Windows' limit (os error 206).
-      - name: Use a short target directory on Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: echo 'CARGO_TARGET_DIR=C:/t' >> "$GITHUB_ENV"
       - name: Tests
         shell: bash
         env:
@@ -149,6 +151,10 @@ jobs:
               scope=()
               for p in "${packages[@]}"; do scope+=("--package=$p"); done
             fi
+            # A narrowed build downloads only its own crates, but upstream's
+            # raw_json_dependency test runs `cargo metadata --offline` over
+            # the whole workspace.
+            cargo fetch --locked
             cargo test --locked --no-fail-fast "${scope[@]}" ${FILTER:+"$FILTER"}
           fi
 
