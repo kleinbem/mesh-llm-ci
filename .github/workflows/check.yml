@@ -255,6 +255,12 @@ jobs:
         env:
           MESH_LLM_NATIVE_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/skippy-runtime
         run: scripts/ci-two-node-client-serving-smoke.sh target/debug/mesh-llm target/debug smoke-model.gguf
+      # Refs from before upstream added the host-loss smoke don't have the script.
+      - name: Lose the serving host in the middle of a streamed answer
+        if: hashFiles('scripts/ci-host-loss-smoke.py') != ''
+        env:
+          MESH_LLM_NATIVE_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/skippy-runtime
+        run: python3 scripts/ci-host-loss-smoke.py target/debug/mesh-llm smoke-model.gguf --device CPU
       - name: Restore the split layer package
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
