@@ -219,7 +219,7 @@ jobs:
           node-version: 24.20.0
       - run: scripts/ci-website.sh
 
-  # Upstream's smoke on the pinned Skippy release; Skippy-Ref overrides aren't mirrored.
+  # Upstream's smoke on the pinned Skippy commit; Skippy-Ref overrides aren't mirrored.
   smoke:
     needs: resolve
     if: inputs.lanes == 'all'
@@ -233,7 +233,27 @@ jobs:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup
+      # Refs that pin a Skippy commit build the runtime from it, as upstream does:
+      # the commit is usually not a release, so there is nothing to download.
+      - name: Resolve the pinned Skippy commit
+        id: skippy
+        if: hashFiles('scripts/ci-skippy-runtime.sh') != ''
+        run: scripts/ci-resolve-skippy.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Check out the pinned Skippy source
+        if: steps.skippy.outcome == 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.skippy.outputs.repository }}
+          ref: ${{ steps.skippy.outputs.sha }}
+          path: .deps/skippy
+          persist-credentials: false
+      - name: Build the CPU runtime from the pinned Skippy source
+        if: steps.skippy.outcome == 'success'
+        env:
+          SKIPPY_SHA: ${{ steps.skippy.outputs.sha }}
+        run: scripts/ci-skippy-runtime.sh .deps/skippy "$SKIPPY_SHA" skippy-runtime
       - name: Download the CPU runtime of the pinned Skippy release
+        if: steps.skippy.outcome == 'skipped'
         run: scripts/fetch-skippy-runtime.sh skippy-runtime cpu
       - name: Restore the test model
         id: model
@@ -270,6 +290,11 @@ jobs:
         env:
           MESH_LLM_NATIVE_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/skippy-runtime
         run: python3 scripts/ci-two-node-split-smoke.py target/debug/mesh-llm "$SPLIT_MODEL" --device CPU --hf-home split-hf
+      - name: Lose a split stage in the middle of a streamed answer
+        if: hashFiles('scripts/ci-split-stage-loss-smoke.py') != ''
+        env:
+          MESH_LLM_NATIVE_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/skippy-runtime
+        run: python3 scripts/ci-split-stage-loss-smoke.py target/debug/mesh-llm "$SPLIT_MODEL" --device CPU --hf-home split-hf
       - name: Run the tests that need a runtime
         run: just test-with-runtime skippy-runtime --locked
 
@@ -311,24 +336,28 @@ jobs:
       - name: Check the test model
         shell: bash
         run: echo "$MODEL_SHA256  smoke-model.gguf" | sha256sum -c -
+      # Refs that pin a Skippy commit have no runtime to download: every platform
+      # builds it next to the host. Older refs do that only on Windows ARM64.
       - name: Build MeshLLM host
-        if: matrix.os != 'windows-11-arm'
+        if: matrix.os != 'windows-11-arm' && hashFiles('scripts/ci-skippy-runtime.sh') == ''
         env:
           MESH_LLM_SKIP_UI: "1"
         run: just mesh debug
-      - name: Build MeshLLM with its adjacent ARM64 CPU runtime
-        if: matrix.os == 'windows-11-arm'
+      - name: Build MeshLLM with its adjacent CPU runtime
+        id: adjacent
+        if: matrix.os == 'windows-11-arm' || hashFiles('scripts/ci-skippy-runtime.sh') != ''
         env:
           MESH_LLM_SKIP_UI: "1"
         run: just build backend=cpu
-      - name: Run ARM64 CPU smoke from the build output
-        if: matrix.os == 'windows-11-arm'
+      - name: Run CPU host smoke from the build output
+        if: steps.adjacent.outcome == 'success'
         env:
           PY: ${{ matrix.python }}
           BIN: ${{ matrix.binary }}
         shell: bash
         run: '"$PY" scripts/ci-cpu-host-smoke.py "$BIN" smoke-model.gguf --adjacent-runtime'
       - name: Run CPU host smoke
+        if: hashFiles('scripts/ci-skippy-runtime.sh') == ''
         env:
           PY: ${{ matrix.python }}
           BIN: ${{ matrix.binary }}
