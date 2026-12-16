@@ -238,7 +238,9 @@ jobs:
       - name: Resolve the pinned Skippy commit
         id: skippy
         if: hashFiles('scripts/ci-skippy-runtime.sh') != ''
-        run: scripts/ci-resolve-skippy.sh | tee -a "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          scripts/ci-resolve-skippy.sh | tee -a "$GITHUB_OUTPUT"
       - name: Check out the pinned Skippy source
         if: steps.skippy.outcome == 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
