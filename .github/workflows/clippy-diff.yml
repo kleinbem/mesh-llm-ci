@@ -139,10 +139,11 @@ jobs:
 
       # Mesh-LLM: ONNX Runtime's build script writes into directories a clean
       # target directory lacks, and fails without them.
+      # no-link: Mesh-LLM's own setup action runs this script; this job has its own setup.
       - name: Prepare the ONNX Runtime build directories
         if: ${{ hashFiles('scripts/prepare-ort-build-dirs.sh') != '' }}
         shell: bash
-        run: scripts/prepare-ort-build-dirs.sh
+        run: bash scripts/prepare-ort-build-dirs.sh
 
       - name: Clippy on base and head
         env:
