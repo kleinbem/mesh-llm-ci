@@ -137,6 +137,13 @@ jobs:
           arch: x64
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
+      # Mesh-LLM: ONNX Runtime's build script writes into directories a clean
+      # target directory lacks, and fails without them.
+      - name: Prepare the ONNX Runtime build directories
+        if: ${{ hashFiles('scripts/prepare-ort-build-dirs.sh') != '' }}
+        shell: bash
+        run: scripts/prepare-ort-build-dirs.sh
+
       - name: Clippy on base and head
         env:
           BASE: ${{ inputs.base }}
