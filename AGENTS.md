@@ -14,6 +14,6 @@ GitHub Actions runner repository for running upstream Mesh-LLM CI lanes, clippy 
 
 ## Conventions
 
-- All workflows are manually dispatched (`workflow_dispatch`) and must pin third-party actions by full commit SHA with a version comment.
+- Runner workflows (`check.yml`, `clippy-diff.yml`, `mutants-semver.yml`, `run.yml`) are manually dispatched (`workflow_dispatch`), while `fleet-lint.yaml` runs on `push`/`pull_request`; pin all third-party actions by full commit SHA with a version comment.
 - Keep top-level `permissions: {}` and grant least-privilege job permissions.
 - See `docs/architecture.md` for workflow boundaries and invariants.
